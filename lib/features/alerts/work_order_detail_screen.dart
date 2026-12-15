@@ -133,15 +133,73 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
         return completed ? 'Tarea marcada como hecha.' : 'Tarea vuelta a pendiente.';
       });
 
-  /// Devuelve si se agregó, para que el campo se limpie solo en ese caso.
-  Future<bool> _addTask(String description) async {
-    var ok = false;
+  Future<void> _addTask() async {
+    final elegida = await elegirTarea(
+      context,
+      _api,
+      enLaOrden: (_order?['tasks'] as List<dynamic>?) ?? const [],
+    );
+    if (elegida == null || !mounted) return;
     await _run(() async {
-      await _api.addTask(widget.workOrderId, description);
-      ok = true;
-      return 'Tarea agregada al checklist.';
+      await _api.addTask(
+        widget.workOrderId,
+        taskId: elegida.taskId,
+        description: elegida.description,
+      );
+      return elegida.taskId != null
+          ? 'Tarea agregada al checklist.'
+          : 'Tarea «${elegida.description}» agregada al checklist y al catálogo.';
     });
-    return ok;
+  }
+
+  /// El mecánico asignado registra que el vehículo llegó al taller. Por
+  /// defecto, ahora; puede indicar otra hora de hoy si llegó antes.
+  Future<void> _registerReception() async {
+    DateTime? hora;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialog) => AlertDialog(
+          title: const Text('Llegada al taller'),
+          content: Text(
+            'Se registrará que el vehículo llegó al taller '
+            '${hora == null ? 'ahora' : 'hoy a las ${TimeOfDay.fromDateTime(hora!).format(context)}'}. '
+            'Se registra una sola vez.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final elegida = await showTimePicker(
+                  context: context,
+                  initialTime: TimeOfDay.now(),
+                  helpText: 'Hora de llegada',
+                );
+                if (elegida == null) return;
+                final ahora = DateTime.now();
+                final candidata = DateTime(ahora.year, ahora.month, ahora.day,
+                    elegida.hour, elegida.minute);
+                setDialog(() =>
+                    hora = candidata.isAfter(ahora) ? ahora : candidata);
+              },
+              child: const Text('Otra hora'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Volver'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Registrar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    await _run(() async {
+      await _api.registerReception(widget.workOrderId, receivedAt: hora);
+      return 'Llegada del vehículo al taller registrada.';
+    });
   }
 
   Future<void> _registerPart() async {
@@ -252,6 +310,8 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
     final assignedTo = order['assignedTo'] as Map<String, dynamic>?;
     final responsible = vehicle['responsible'] as Map<String, dynamic>?;
     final closedBy = order['closedBy'] as Map<String, dynamic>?;
+    final receivedBy = order['receivedBy'] as Map<String, dynamic>?;
+    final recibido = vehiculoRecibido(order);
     final diagnosis = order['diagnosis'];
     final priority = (order['priority'] as String?) ?? '';
     final status = (order['status'] as String?) ?? '';
@@ -362,6 +422,13 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
                   label: 'Responsable del vehículo',
                   value: (responsible?['name'] as String?) ?? 'Sin responsable',
                 ),
+                Dato(
+                  label: 'Llegó al taller',
+                  value: recibido
+                      ? '${fechaHora(order['receivedAt'] as String?)}'
+                          '${receivedBy?['name'] != null ? ' · recibió ${receivedBy!['name']}' : ''}'
+                      : 'Todavía no',
+                ),
                 if (!open)
                   Dato(
                     label: 'Cerrada',
@@ -401,6 +468,27 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
                 assignedTo != null
                     ? 'Esta orden está asignada a ${assignedTo['name']}. Solo esa persona puede registrar el avance y cerrarla.'
                     : 'Esta orden todavía no tiene mecánico asignado.',
+              ),
+            ),
+          if (open && canAdvance && assignedTo != null && !recibido)
+            _Section(
+              title: 'Recepción en el taller',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Cuando el vehículo esté en el taller, registre su llegada. '
+                    'Sin ella la orden no puede cerrarse como completada.',
+                    style: TextStyle(fontSize: 14, color: AppColors.ink2),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    key: const ValueKey('registrar-llegada'),
+                    onPressed: _working ? null : _registerReception,
+                    icon: const Icon(Icons.garage_outlined),
+                    label: const Text('Registrar llegada al taller'),
+                  ),
+                ],
               ),
             ),
           _Section(
@@ -500,6 +588,12 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  if (_closeStatus == 'COMPLETED' && !puedeCompletarse(order))
+                    Notice.text(
+                      'El vehículo todavía no llegó al taller. Registre la llegada antes de cerrar la orden como completada.',
+                      tone: NoticeTone.warning,
+                    )
+                  else
                   Text(
                     _closeStatus == 'COMPLETED'
                         ? 'Al cerrar, el vehículo vuelve a quedar operativo y queda registrado que usted lo cerró.'
@@ -508,10 +602,12 @@ class _WorkOrderDetailScreenState extends State<WorkOrderDetailScreen> {
                   ),
                   const SizedBox(height: 12),
                   FilledButton(
-                    onPressed:
-                        _working || _resolutionController.text.trim().isEmpty
-                            ? null
-                            : _confirmClose,
+                    onPressed: _working ||
+                            _resolutionController.text.trim().isEmpty ||
+                            (_closeStatus == 'COMPLETED' &&
+                                !puedeCompletarse(order))
+                        ? null
+                        : _confirmClose,
                     child: Text(_working ? 'Cerrando…' : 'Cerrar orden'),
                   ),
                 ],

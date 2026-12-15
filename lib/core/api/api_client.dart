@@ -372,11 +372,35 @@ class ApiClient {
 
   // ------------------------------------------------- checklist y repuestos
 
-  /// Agrega una tarea al checklist de verificación de la orden.
-  Future<void> addTask(String workOrderId, String description) async {
+  /// Catálogo de tareas de verificación activas (para el selector).
+  Future<List<dynamic>> getTaskCatalog() async {
+    return await _get('/catalog/tasks') as List<dynamic>;
+  }
+
+  /// Agrega una tarea al checklist de la orden: una del catálogo ([taskId])
+  /// o una nueva escrita por el mecánico ([description]), que se suma al
+  /// catálogo.
+  Future<void> addTask(
+    String workOrderId, {
+    String? taskId,
+    String? description,
+  }) async {
     await _post('/work-orders/$workOrderId/tasks', {
-      'description': description.trim(),
+      if (taskId != null) 'taskId': taskId,
+      if (taskId == null && description != null)
+        'description': description.trim(),
     });
+  }
+
+  /// Registra que el vehículo llegó al taller físico. Sin [receivedAt] el
+  /// backend toma la hora actual. Se registra una sola vez (409 si ya está).
+  Future<Map<String, dynamic>> registerReception(
+    String workOrderId, {
+    DateTime? receivedAt,
+  }) async {
+    return await _post('/work-orders/$workOrderId/reception', {
+      if (receivedAt != null) 'receivedAt': receivedAt.toUtc().toIso8601String(),
+    }) as Map<String, dynamic>;
   }
 
   /// Marca una tarea como hecha o la vuelve a pendiente.

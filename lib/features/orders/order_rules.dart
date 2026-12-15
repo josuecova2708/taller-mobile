@@ -44,6 +44,69 @@ bool puedeTrabajarOrden(
   );
 }
 
+/// Texto de una tarea de la orden. La tarea vive en el catálogo
+/// (`task.description`); las respuestas viejas traían `description` directo.
+String descripcionTarea(Map<String, dynamic> tarea) {
+  final delCatalogo =
+      (tarea['task'] as Map<String, dynamic>?)?['description'] as String?;
+  return delCatalogo ?? (tarea['description'] as String?) ?? '';
+}
+
+/// Compara sin mayúsculas, sin tildes y con espacios colapsados.
+String claveTarea(String texto) {
+  const conTilde = 'áéíóúüÁÉÍÓÚÜñÑ';
+  const sinTilde = 'aeiouuAEIOUUnN';
+  final buffer = StringBuffer();
+  for (final c in texto.split('')) {
+    final i = conTilde.indexOf(c);
+    buffer.write(i >= 0 ? sinTilde[i] : c);
+  }
+  return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+}
+
+/// Tareas del catálogo que se pueden agregar a la orden: activas, que la
+/// orden no tenga ya y que coincidan con [busqueda]. Ordenadas por categoría
+/// y descripción.
+List<Map<String, dynamic>> tareasDisponibles(
+  List<dynamic> catalogo, {
+  required List<dynamic> enLaOrden,
+  String busqueda = '',
+}) {
+  final yaEstan = enLaOrden
+      .whereType<Map<String, dynamic>>()
+      .map((t) => t['taskId'] ?? (t['task'] as Map<String, dynamic>?)?['id'])
+      .toSet();
+  final q = claveTarea(busqueda);
+  return catalogo
+      .whereType<Map<String, dynamic>>()
+      .where((t) => t['active'] != false && !yaEstan.contains(t['id']))
+      .where((t) => q.isEmpty || claveTarea('${t['description']}').contains(q))
+      .toList()
+    ..sort((a, b) {
+      final cat = '${a['category'] ?? '~'}'.compareTo('${b['category'] ?? '~'}');
+      return cat != 0
+          ? cat
+          : '${a['description']}'.toLowerCase().compareTo('${b['description']}'.toLowerCase());
+    });
+}
+
+/// Si lo escrito ya existe tal cual en el catálogo (aunque esté en la orden):
+/// en ese caso no se ofrece «Crear».
+bool existeEnCatalogo(List<dynamic> catalogo, String texto) {
+  final q = claveTarea(texto);
+  return q.isNotEmpty &&
+      catalogo
+          .whereType<Map<String, dynamic>>()
+          .any((t) => claveTarea('${t['description']}') == q);
+}
+
+/// Si el vehículo de la orden ya llegó al taller físico.
+bool vehiculoRecibido(Map<String, dynamic> orden) => orden['receivedAt'] != null;
+
+/// Si la orden puede cerrarse como completada: el vehículo tiene que haber
+/// llegado al taller. Cancelarla no lo exige. Misma regla que el backend.
+bool puedeCompletarse(Map<String, dynamic> orden) => vehiculoRecibido(orden);
+
 /// Repuestos que se pueden registrar: activos y con stock, ordenados por
 /// nombre.
 List<Map<String, dynamic>> repuestosDisponibles(List<dynamic> repuestos) {
@@ -103,8 +166,10 @@ String pasoDeLaOrden(Map<String, dynamic> orden) {
     'OPEN' when mecanico == null =>
       'La orden está en el taller esperando que un mecánico la tome.',
     'OPEN' => 'La orden está asignada a $mecanico y todavía no empezó.',
+    'IN_PROGRESS' when !vehiculoRecibido(orden) =>
+      '${mecanico ?? 'Un mecánico'} tomó la orden. El vehículo todavía no llegó al taller.',
     'IN_PROGRESS' =>
-      '${mecanico ?? 'Un mecánico'} está trabajando en el vehículo.',
+      '${mecanico ?? 'Un mecánico'} está trabajando en el vehículo en el taller.',
     'COMPLETED' =>
       'La orden se completó y el vehículo volvió a quedar operativo.',
     'CANCELLED' =>

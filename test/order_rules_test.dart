@@ -134,7 +134,14 @@ void main() {
     expect(pasoDeLaOrden(orden('a')), contains('esperando que un mecánico'));
     expect(
       pasoDeLaOrden(orden('a', status: 'IN_PROGRESS', asignadoA: 'mec')),
-      'Roberto está trabajando en el vehículo.',
+      'Roberto tomó la orden. El vehículo todavía no llegó al taller.',
+    );
+    expect(
+      pasoDeLaOrden({
+        ...orden('a', status: 'IN_PROGRESS', asignadoA: 'mec'),
+        'receivedAt': '2026-11-10T12:00:00Z',
+      }),
+      'Roberto está trabajando en el vehículo en el taller.',
     );
     expect(pasoDeLaOrden(orden('a', status: 'COMPLETED')),
         contains('operativo'));
@@ -147,13 +154,23 @@ void main() {
           home: Scaffold(
             body: ChecklistSection(
               tasks: const [
-                {'id': 't1', 'description': 'Inspeccionar la bujía', 'completed': false},
-                {'id': 't2', 'description': 'Medir la bobina', 'completed': true},
+                {
+                  'id': 't1',
+                  'taskId': 'c1',
+                  'task': {'id': 'c1', 'description': 'Inspeccionar la bujía'},
+                  'completed': false,
+                },
+                {
+                  'id': 't2',
+                  'taskId': 'c2',
+                  'task': {'id': 'c2', 'description': 'Medir la bobina'},
+                  'completed': true,
+                },
               ],
               editable: editable,
               busy: false,
               onToggle: (taskId, completed) {},
-              onAdd: (_) async => true,
+              onAdd: () {},
             ),
           ),
         ),
@@ -166,7 +183,8 @@ void main() {
           find.byType(CheckboxListTile));
       expect(casillas.length, 2);
       expect(casillas.every((c) => c.onChanged != null), isTrue);
-      expect(find.text('Nueva tarea'), findsOneWidget);
+      expect(find.text('Inspeccionar la bujía'), findsOneWidget);
+      expect(find.text('Agregar tarea'), findsOneWidget);
     });
 
     testWidgets('quien solo consulta ve las tareas sin poder marcarlas',
@@ -176,7 +194,46 @@ void main() {
           find.byType(CheckboxListTile));
       expect(casillas.length, 2);
       expect(casillas.every((c) => c.onChanged == null), isTrue);
-      expect(find.text('Nueva tarea'), findsNothing);
+      expect(find.text('Agregar tarea'), findsNothing);
     });
+  });
+
+  group('Catálogo de tareas', () {
+    final catalogo = [
+      {'id': 'c1', 'description': 'Medir compresión del cilindro 1', 'category': 'Motor', 'active': true},
+      {'id': 'c2', 'description': 'Revisar bujías', 'category': 'Encendido', 'active': true},
+      {'id': 'c3', 'description': 'Tarea vieja', 'category': null, 'active': false},
+      {'id': 'c4', 'description': 'Medir voltaje de batería', 'category': 'Eléctrico', 'active': true},
+    ];
+
+    test('ofrece solo activas que la orden no tenga, por categoría', () {
+      final r = tareasDisponibles(catalogo, enLaOrden: [
+        {'id': 't1', 'taskId': 'c2'},
+      ]);
+      expect(r.map((t) => t['id']), ['c4', 'c1']);
+    });
+
+    test('busca sin mayúsculas ni tildes', () {
+      final r = tareasDisponibles(catalogo, enLaOrden: const [], busqueda: 'COMPRESION');
+      expect(r.map((t) => t['id']), ['c1']);
+    });
+
+    test('detecta si lo escrito ya existe para no ofrecer «Crear»', () {
+      expect(existeEnCatalogo(catalogo, '  revisar   BUJÍAS '), isTrue);
+      expect(existeEnCatalogo(catalogo, 'Cambiar filtro'), isFalse);
+      expect(existeEnCatalogo(catalogo, '   '), isFalse);
+    });
+
+    test('lee la descripción del catálogo o la del formato anterior', () {
+      expect(descripcionTarea({'task': {'description': 'A'}}), 'A');
+      expect(descripcionTarea({'description': 'B'}), 'B');
+    });
+  });
+
+  test('sin recepción la orden no se completa', () {
+    final o = orden('a', status: 'IN_PROGRESS', asignadoA: 'mec');
+    expect(vehiculoRecibido(o), isFalse);
+    expect(puedeCompletarse(o), isFalse);
+    expect(puedeCompletarse({...o, 'receivedAt': '2026-11-10T12:00:00Z'}), isTrue);
   });
 }

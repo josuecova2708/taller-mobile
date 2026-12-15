@@ -7,9 +7,10 @@ import '../../core/ui/notice.dart';
 import '../orders/order_rules.dart';
 
 /// Checklist de verificación de la orden. Al principio lo siembra la IA con
-/// sus pasos de verificación; el mecánico asignado marca lo que va haciendo y
-/// puede agregar tareas.
-class ChecklistSection extends StatefulWidget {
+/// sus pasos de verificación (enlazados al catálogo de tareas); el mecánico
+/// asignado marca lo que va haciendo y agrega tareas eligiéndolas del
+/// catálogo, o escribe una nueva si no está.
+class ChecklistSection extends StatelessWidget {
   const ChecklistSection({
     super.key,
     required this.tasks,
@@ -25,37 +26,21 @@ class ChecklistSection extends StatefulWidget {
   final bool editable;
   final bool busy;
   final void Function(String taskId, bool completed) onToggle;
-  final Future<bool> Function(String description) onAdd;
 
-  @override
-  State<ChecklistSection> createState() => _ChecklistSectionState();
-}
-
-class _ChecklistSectionState extends State<ChecklistSection> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _add() async {
-    final ok = await widget.onAdd(_controller.text);
-    if (ok && mounted) setState(_controller.clear);
-  }
+  /// Abre el selector del catálogo de tareas.
+  final VoidCallback onAdd;
 
   @override
   Widget build(BuildContext context) {
-    final tareas = widget.tasks.whereType<Map<String, dynamic>>().toList();
+    final tareas = tasks.whereType<Map<String, dynamic>>().toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (tareas.isEmpty)
           Text(
-            widget.editable
-                ? 'Todavía no hay tareas. Llegan solas con la hipótesis de IA, o puede agregarlas abajo.'
+            editable
+                ? 'Todavía no hay tareas. Llegan solas con la hipótesis de IA, o puede agregarlas del catálogo.'
                 : 'Todavía no hay tareas de verificación.',
             style: const TextStyle(fontSize: 14, color: AppColors.ink2),
           ),
@@ -66,11 +51,11 @@ class _ChecklistSectionState extends State<ChecklistSection> {
             controlAffinity: ListTileControlAffinity.leading,
             dense: true,
             value: t['completed'] == true,
-            onChanged: widget.editable && !widget.busy
-                ? (v) => widget.onToggle(t['id'] as String, v ?? false)
+            onChanged: editable && !busy
+                ? (v) => onToggle(t['id'] as String, v ?? false)
                 : null,
             title: Text(
-              '${t['description'] ?? ''}',
+              descripcionTarea(t),
               style: TextStyle(
                 fontSize: 14,
                 height: 1.35,
@@ -81,37 +66,190 @@ class _ChecklistSectionState extends State<ChecklistSection> {
               ),
             ),
             subtitle: t['completed'] == true && t['completedAt'] != null
-                ? Text('Hecha ${hace(t['completedAt'] as String?)}',
+                ? Text(
+                    'Hecha ${hace(t['completedAt'] as String?)}'
+                    '${(t['completedBy'] as Map<String, dynamic>?)?['name'] != null ? ' por ${(t['completedBy'] as Map<String, dynamic>)['name']}' : ''}',
                     style: const TextStyle(fontSize: 12))
                 : null,
           ),
-        if (widget.editable) ...[
+        if (editable) ...[
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _controller,
-                  textCapitalization: TextCapitalization.sentences,
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    labelText: 'Nueva tarea',
-                    hintText: 'Ej.: Revisar conector del sensor',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.filledTonal(
-                tooltip: 'Agregar tarea',
-                onPressed: widget.busy || _controller.text.trim().isEmpty
-                    ? null
-                    : _add,
-                icon: const Icon(Icons.add),
-              ),
-            ],
+          OutlinedButton.icon(
+            onPressed: busy ? null : onAdd,
+            icon: const Icon(Icons.playlist_add),
+            label: const Text('Agregar tarea'),
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Tarea elegida en el selector: del catálogo ([taskId]) o nueva
+/// ([description]).
+typedef TareaElegida = ({String? taskId, String? description});
+
+/// Selector del catálogo de tareas con búsqueda. Si lo escrito no está en el
+/// catálogo, ofrece crearlo.
+Future<TareaElegida?> elegirTarea(
+  BuildContext context,
+  ApiClient api, {
+  required List<dynamic> enLaOrden,
+}) {
+  return showModalBottomSheet<TareaElegida>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => TareaSheet(api: api, enLaOrden: enLaOrden),
+  );
+}
+
+class TareaSheet extends StatefulWidget {
+  const TareaSheet({super.key, required this.api, required this.enLaOrden});
+
+  final ApiClient api;
+  final List<dynamic> enLaOrden;
+
+  @override
+  State<TareaSheet> createState() => _TareaSheetState();
+}
+
+class _TareaSheetState extends State<TareaSheet> {
+  List<dynamic> _catalogo = const [];
+  Object? _error;
+  bool _loading = true;
+  final _busqueda = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  @override
+  void dispose() {
+    _busqueda.dispose();
+    super.dispose();
+  }
+
+  Future<void> _cargar() async {
+    try {
+      final data = await widget.api.getTaskCatalog();
+      if (!mounted) return;
+      setState(() {
+        _catalogo = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = _busqueda.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final opciones = tareasDisponibles(
+      _catalogo,
+      enLaOrden: widget.enLaOrden,
+      busqueda: texto,
+    );
+    final ofrecerCrear =
+        texto.length >= 3 && !existeEnCatalogo(_catalogo, texto);
+    final alto = MediaQuery.of(context).size.height * 0.75;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          16, 0, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: alto,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Agregar tarea',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Elija una tarea del catálogo. Si no está, escríbala y créela.',
+              style: TextStyle(fontSize: 13, color: AppColors.ink2),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('buscar-tarea'),
+              controller: _busqueda,
+              autofocus: true,
+              textCapitalization: TextCapitalization.sentences,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Buscar o escribir una tarea',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (ofrecerCrear)
+              ListTile(
+                key: const ValueKey('crear-tarea'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add_circle_outline),
+                title: Text('Crear «$texto»'),
+                subtitle: const Text('Se agrega a la orden y al catálogo.'),
+                onTap: () => Navigator.of(context)
+                    .pop((taskId: null, description: texto)),
+              ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Notice.text(
+                          mensajeDeError(
+                              _error!, 'No se pudo cargar el catálogo de tareas.'),
+                          tone: NoticeTone.error,
+                        )
+                      : opciones.isEmpty
+                          ? Text(
+                              texto.isEmpty
+                                  ? 'Todas las tareas del catálogo ya están en esta orden.'
+                                  : existeEnCatalogo(_catalogo, texto)
+                                      ? 'Esa tarea ya está en la orden.'
+                                      : 'No hay tareas que coincidan.',
+                              style: const TextStyle(
+                                  fontSize: 14, color: AppColors.ink2),
+                            )
+                          : ListView.separated(
+                              itemCount: opciones.length,
+                              separatorBuilder: (_, __) =>
+                                  const Divider(height: 1),
+                              itemBuilder: (context, i) {
+                                final t = opciones[i];
+                                final cat = t['category'] as String?;
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text('${t['description']}',
+                                      style: const TextStyle(fontSize: 14)),
+                                  subtitle: Text(
+                                    [
+                                      if (cat != null) cat,
+                                      if (t['source'] == 'IA') 'Sugerida por IA',
+                                    ].join(' · '),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  onTap: () => Navigator.of(context).pop((
+                                    taskId: t['id'] as String,
+                                    description: null,
+                                  )),
+                                );
+                              },
+                            ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
